@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "core/arbiter.h"
 #include "core/session.h"
+#include "services/led_state.h"
 #include "transport/sle_state.h"
 #include "DAP_config.h"
 
@@ -175,6 +176,21 @@ void e528h_dap_led_note_error(void);
 void e528h_dap_led_clear_error(void);
 void e528h_dap_led_clear_activity(e528h_stream_sink_t sink);
 void e528h_dap_led_identify(uint32_t duration_ms);
+void e528h_dap_led_get_config(e528h_led_config_t *out);
+bool e528h_dap_led_set_config(const e528h_led_config_t *cfg, bool persist);
+void e528h_dap_led_reset_config(bool persist);
+void e528h_dap_led_peek_rssi(uint32_t duration_ms);
+void e528h_dap_led_set_progress(bool active, uint8_t progress_pct);
+void e528h_dap_led_note_success(uint32_t duration_ms);
+uint16_t e528h_dap_led_handle_ctrl(const uint8_t *req, uint16_t req_len, uint8_t rsp[DAP_PACKET_SIZE]);
+
+void e528h_dap_ota_init(void);
+uint16_t e528h_dap_ota_handle(const uint8_t *req, uint16_t req_len, uint8_t rsp[DAP_PACKET_SIZE],
+                              e528h_dap_session_t session);
+void e528h_dap_ota_on_disconnect(e528h_dap_session_t session);
+void e528h_dap_ota_get_info(uint8_t *state_out, uint32_t *max_storage_out, uint32_t *received_out,
+                            uint32_t *total_out);
+bool e528h_dap_ota_take_reboot_request(void);
 
 void e528h_dap_reboot_now(void);
 

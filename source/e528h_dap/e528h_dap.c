@@ -437,6 +437,43 @@ void e528h_dap_reboot_now(void)
     hal_reboot_chip();
 }
 
+static void handle_boot_button_short_click(void)
+{
+    e528h_mode_t mode = e528h_dap_mode();
+    if ((mode == E528H_MODE_SLE && e528h_dap_sle_link_ready()) ||
+        (mode == E528H_MODE_WIFI && e528h_dap_wifi_ready())) {
+        e528h_dap_led_peek_rssi(3000U);
+    } else {
+        e528h_dap_led_identify(800U);
+    }
+}
+
+static void handle_boot_button_double_click(void)
+{
+    e528h_mode_t cur = e528h_dap_mode();
+    bool wifi_saved = false;
+    e528h_dap_wifi_get_snapshot(NULL, NULL, &wifi_saved, NULL, NULL, 0U);
+    e528h_mode_t next = E528H_MODE_IDLE;
+    switch (cur) {
+        case E528H_MODE_IDLE:
+            next = E528H_MODE_WIRED;
+            break;
+        case E528H_MODE_WIRED:
+            next = E528H_MODE_SLE;
+            break;
+        case E528H_MODE_SLE:
+            next = wifi_saved ? E528H_MODE_WIFI : E528H_MODE_IDLE;
+            break;
+        case E528H_MODE_WIFI:
+        default:
+            next = E528H_MODE_IDLE;
+            break;
+    }
+    if (!e528h_dap_apply_mode(next, true)) {
+        e528h_dap_led_note_error();
+    }
+}
+
 static int dap_bg_task(void *arg)
 {
     (void)arg;
@@ -454,8 +491,13 @@ static int dap_bg_task(void *arg)
         osal_msleep(DAP_BG_POLL_MS);
         uint64_t now = uapi_tcxo_get_us();
 
-        if (e528h_boot_btn_poll(&boot_btn, e528h_dap_gpio_read_boot_button(), now) == E528H_BOOT_BTN_EVT_LONG_PRESS) {
+        e528h_boot_btn_event_t btn_evt = e528h_boot_btn_poll(&boot_btn, e528h_dap_gpio_read_boot_button(), now);
+        if (btn_evt == E528H_BOOT_BTN_EVT_LONG_PRESS) {
             e528h_dap_enter_idle_from_button();
+        } else if (btn_evt == E528H_BOOT_BTN_EVT_DOUBLE_CLICK) {
+            handle_boot_button_double_click();
+        } else if (btn_evt == E528H_BOOT_BTN_EVT_SHORT_CLICK) {
+            handle_boot_button_short_click();
         }
         if (led_ready) {
             e528h_dap_led_poll();
@@ -519,6 +561,7 @@ static void e528h_dap_entry(void)
     e528h_dap_wifi_set_enabled(g_board_mode == E528H_MODE_WIFI);
 
     e528h_dap_stream_start_tasks();
+    e528h_dap_ota_init();
     e528h_dap_bin_start();
     e528h_dap_at_start();
     start_bg_task();

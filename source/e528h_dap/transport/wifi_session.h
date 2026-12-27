@@ -19,6 +19,10 @@
 #define E528H_WIFI_TCP_TYPE_STREAM_DATA 5U
 #define E528H_WIFI_TCP_TYPE_STATUS_REQ 6U
 #define E528H_WIFI_TCP_TYPE_STATUS_RSP 7U
+#define E528H_WIFI_TCP_TYPE_OTA_REQ    8U
+#define E528H_WIFI_TCP_TYPE_OTA_RSP    9U
+#define E528H_WIFI_TCP_TYPE_LED_REQ    10U
+#define E528H_WIFI_TCP_TYPE_LED_RSP    11U
 
 /* FW-H19: total wall-clock budget for a single send_frame / send_iov call so a
  * trickling peer doing 1-byte partial writes cannot stall teardown or stream stop. */

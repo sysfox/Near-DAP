@@ -35,6 +35,8 @@
 
 /* 0x04 accepted both one- and two-byte role writes. 0x11 belongs to the RF lab image. */
 #define E528H_BIN_CMD_SET_MODE 0x12U
+#define E528H_BIN_CMD_LED_CTRL 0x13U
+#define E528H_BIN_CMD_OTA      0x14U
 
 static inline bool e528h_bin_valid_mode_request(const uint8_t *payload, uint16_t len)
 {

@@ -104,6 +104,8 @@ bool e528h_bin_cmd_allows_nack(uint8_t type)
     }
 #endif
     return type == E528H_BIN_CMD_SET_MODE ||
+           type == E528H_BIN_CMD_LED_CTRL ||
+           type == E528H_BIN_CMD_OTA ||
            (type >= E528H_BIN_CMD_PING && type <= E528H_BIN_CMD_REBOOT &&
             type != E528H_BIN_CMD_RETIRED_ROLE && type != E528H_BIN_CMD_TRANSFER_ABORT &&
             type != E528H_BIN_CMD_STREAM_DATA);

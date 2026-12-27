@@ -139,7 +139,8 @@ e528h_wifi_hdr_status_t e528h_wifi_parse_req_header(const uint8_t header[E528H_W
     uint16_t length = (uint16_t)header[4] | (uint16_t)((uint16_t)header[5] << 8U);
     uint8_t type = header[6];
     if (type != E528H_WIFI_TCP_TYPE_REQUEST && type != E528H_WIFI_TCP_TYPE_STREAM_CTRL_REQ &&
-        type != E528H_WIFI_TCP_TYPE_STATUS_REQ) {
+        type != E528H_WIFI_TCP_TYPE_STATUS_REQ && type != E528H_WIFI_TCP_TYPE_OTA_REQ &&
+        type != E528H_WIFI_TCP_TYPE_LED_REQ) {
         return E528H_WIFI_HDR_BAD_TYPE;
     }
     if (header[7] != 0U) {
@@ -165,7 +166,8 @@ bool e528h_wifi_validate_cmd_msg(size_t msg_size, size_t hdr_size, uint8_t type,
                                  uint16_t max_packet_size)
 {
     if (type != E528H_WIFI_TCP_TYPE_REQUEST && type != E528H_WIFI_TCP_TYPE_STREAM_CTRL_REQ &&
-        type != E528H_WIFI_TCP_TYPE_STATUS_REQ) {
+        type != E528H_WIFI_TCP_TYPE_STATUS_REQ && type != E528H_WIFI_TCP_TYPE_OTA_REQ &&
+        type != E528H_WIFI_TCP_TYPE_LED_REQ) {
         return false;
     }
     if (type == E528H_WIFI_TCP_TYPE_STATUS_REQ) {

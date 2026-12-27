@@ -37,6 +37,8 @@
 #define DAP_VER_AT_COMMAND_ID 0x7DF2U
 #define DAP_MODE_AT_COMMAND_ID 0x7DF4U
 #define DAP_STAT_AT_COMMAND_ID 0x7DF5U
+#define DAP_LED_AT_COMMAND_ID 0x7DF6U
+#define DAP_OTA_AT_COMMAND_ID 0x7DF7U
 #ifdef E528H_RF_LAB
 #define DAP_PWR_AT_COMMAND_ID 0x7DF3U
 #endif
@@ -60,6 +62,15 @@ typedef struct {
     const char *key_hex;
     const char *save;
 } e528h_wifi_args_t;
+
+typedef struct {
+    uint32_t args_map;
+    const char *a1;
+    const char *a2;
+    const char *a3;
+    const char *a4;
+    const char *a5;
+} e528h_led_args_t;
 
 typedef struct {
     uint16_t size;
@@ -371,6 +382,226 @@ static at_ret_t id_set_command(const void *arg)
     if (!parse_u32_decimal(args->first, &duration_ms) || !e528h_identify_trigger(duration_ms, false)) {
         return AT_RET_CMD_PARA_ERROR;
     }
+    return AT_RET_OK;
+}
+
+static const char *led_profile_name(uint8_t profile)
+{
+    switch (profile) {
+        case E528H_LED_PROFILE_RSSI:
+            return "RSSI";
+        case E528H_LED_PROFILE_STEALTH:
+            return "STEALTH";
+        case E528H_LED_PROFILE_CUSTOM:
+            return "CUSTOM";
+        default:
+            return "AUTO";
+    }
+}
+
+static const char *led_effect_name(uint8_t effect)
+{
+    switch (effect) {
+        case E528H_LED_EFFECT_BREATH:
+            return "BREATH";
+        case E528H_LED_EFFECT_RAINBOW:
+            return "RAINBOW";
+        default:
+            return "SOLID";
+    }
+}
+
+static bool parse_led_effect(const char *str, uint8_t *out)
+{
+    if (ascii_eq_nocase(str, "SOLID")) {
+        *out = (uint8_t)E528H_LED_EFFECT_SOLID;
+        return true;
+    }
+    if (ascii_eq_nocase(str, "BREATH")) {
+        *out = (uint8_t)E528H_LED_EFFECT_BREATH;
+        return true;
+    }
+    if (ascii_eq_nocase(str, "RAINBOW")) {
+        *out = (uint8_t)E528H_LED_EFFECT_RAINBOW;
+        return true;
+    }
+    return false;
+}
+
+static at_ret_t led_read_command(void)
+{
+    e528h_led_config_t cfg;
+    e528h_dap_led_get_config(&cfg);
+    char line[64];
+    (void)snprintf(line, sizeof(line), "+E5LED:%s,%u,%02X%02X%02X,%s\r\n",
+                   led_profile_name(cfg.profile),
+                   (unsigned)cfg.brightness_pct,
+                   (unsigned)cfg.custom_r,
+                   (unsigned)cfg.custom_g,
+                   (unsigned)cfg.custom_b,
+                   led_effect_name(cfg.custom_effect));
+    uapi_at_report(line);
+    return AT_RET_OK;
+}
+
+static at_ret_t led_set_command(const void *arg)
+{
+    const e528h_led_args_t *args = arg;
+    if (args == NULL || args->a1 == NULL) {
+        return AT_RET_CMD_PARA_ERROR;
+    }
+    const char *a2 = (args->args_map & 2U) != 0U ? args->a2 : NULL;
+    const char *a3 = (args->args_map & 4U) != 0U ? args->a3 : NULL;
+    const char *a4 = (args->args_map & 8U) != 0U ? args->a4 : NULL;
+    const char *a5 = (args->args_map & 16U) != 0U ? args->a5 : NULL;
+
+    if (ascii_eq_nocase(args->a1, "PEEK")) {
+        uint32_t ms = 3000U;
+        if (a3 != NULL) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        if (a2 != NULL && (!parse_u32_decimal(a2, &ms) || ms > 10000U)) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        e528h_dap_led_peek_rssi(ms);
+        return AT_RET_OK;
+    }
+    if (ascii_eq_nocase(args->a1, "PROG")) {
+        if (a2 == NULL || a3 != NULL) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        if (ascii_eq_nocase(a2, "OFF")) {
+            e528h_dap_led_set_progress(false, 0U);
+            return AT_RET_OK;
+        }
+        uint32_t pct = 0U;
+        if (!parse_u32_decimal(a2, &pct) || pct > 100U) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        e528h_dap_led_set_progress(true, (uint8_t)pct);
+        return AT_RET_OK;
+    }
+    if (ascii_eq_nocase(args->a1, "RESET")) {
+        bool persist = false;
+        if (a3 != NULL) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        if (a2 != NULL) {
+            if (!ascii_eq_nocase(a2, "SAVE")) {
+                return AT_RET_CMD_PARA_ERROR;
+            }
+            persist = true;
+        }
+        e528h_dap_led_reset_config(persist);
+        return led_read_command();
+    }
+
+    e528h_led_config_t cfg;
+    e528h_dap_led_get_config(&cfg);
+    bool persist = false;
+
+    if (ascii_eq_nocase(args->a1, "AUTO") || ascii_eq_nocase(args->a1, "RSSI")) {
+        if (a4 != NULL) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        cfg.profile = ascii_eq_nocase(args->a1, "AUTO")
+                          ? (uint8_t)E528H_LED_PROFILE_AUTO
+                          : (uint8_t)E528H_LED_PROFILE_RSSI;
+        if (a2 != NULL) {
+            if (ascii_eq_nocase(a2, "SAVE")) {
+                if (a3 != NULL) {
+                    return AT_RET_CMD_PARA_ERROR;
+                }
+                persist = true;
+            } else {
+                uint32_t br = 0U;
+                if (!parse_u32_decimal(a2, &br) || br > 100U) {
+                    return AT_RET_CMD_PARA_ERROR;
+                }
+                cfg.brightness_pct = (uint8_t)br;
+                if (a3 != NULL) {
+                    if (!ascii_eq_nocase(a3, "SAVE")) {
+                        return AT_RET_CMD_PARA_ERROR;
+                    }
+                    persist = true;
+                }
+            }
+        }
+    } else if (ascii_eq_nocase(args->a1, "STEALTH") || ascii_eq_nocase(args->a1, "OFF")) {
+        if (a3 != NULL) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        cfg.profile = (uint8_t)E528H_LED_PROFILE_STEALTH;
+        if (a2 != NULL) {
+            if (!ascii_eq_nocase(a2, "SAVE")) {
+                return AT_RET_CMD_PARA_ERROR;
+            }
+            persist = true;
+        }
+    } else if (ascii_eq_nocase(args->a1, "CUSTOM")) {
+        if (a2 == NULL || strlen(a2) != 6U) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        uint8_t rgb[3];
+        if (!read_hex(a2, rgb, sizeof(rgb))) {
+            return AT_RET_CMD_PARA_ERROR;
+        }
+        cfg.profile = (uint8_t)E528H_LED_PROFILE_CUSTOM;
+        cfg.custom_r = rgb[0];
+        cfg.custom_g = rgb[1];
+        cfg.custom_b = rgb[2];
+        if (a3 != NULL) {
+            if (ascii_eq_nocase(a3, "SAVE")) {
+                if (a4 != NULL) {
+                    return AT_RET_CMD_PARA_ERROR;
+                }
+                persist = true;
+            } else if (!parse_led_effect(a3, &cfg.custom_effect)) {
+                return AT_RET_CMD_PARA_ERROR;
+            } else if (a4 != NULL) {
+                if (ascii_eq_nocase(a4, "SAVE")) {
+                    if (a5 != NULL) {
+                        return AT_RET_CMD_PARA_ERROR;
+                    }
+                    persist = true;
+                } else {
+                    uint32_t br = 0U;
+                    if (!parse_u32_decimal(a4, &br) || br > 100U) {
+                        return AT_RET_CMD_PARA_ERROR;
+                    }
+                    cfg.brightness_pct = (uint8_t)br;
+                    if (a5 != NULL) {
+                        if (!ascii_eq_nocase(a5, "SAVE")) {
+                            return AT_RET_CMD_PARA_ERROR;
+                        }
+                        persist = true;
+                    }
+                }
+            }
+        }
+    } else {
+        return AT_RET_CMD_PARA_ERROR;
+    }
+
+    if (!e528h_dap_led_set_config(&cfg, persist)) {
+        return AT_RET_CMD_PARA_ERROR;
+    }
+    return led_read_command();
+}
+
+static at_ret_t ota_read_command(void)
+{
+    uint8_t state = 0U;
+    uint32_t max_storage = 0U;
+    uint32_t received = 0U;
+    uint32_t total = 0U;
+    e528h_dap_ota_get_info(&state, &max_storage, &received, &total);
+    static const char *const k_state_names[] = { "IDLE", "RECEIVING", "COMMITTED" };
+    const char *state_name = (state <= 2U) ? k_state_names[state] : "UNKNOWN";
+    char line[80];
+    (void)snprintf(line, sizeof(line), "+E5OTA:%s,%u,%u,%u\r\n",
+                   state_name, (unsigned)max_storage, (unsigned)received, (unsigned)total);
+    uapi_at_report(line);
     return AT_RET_OK;
 }
 
@@ -732,6 +963,44 @@ static const at_para_parse_syntax_t g_wifi_syntax[] = {
     },
 };
 
+static const at_para_parse_syntax_t g_led_syntax[] = {
+    {
+        .type = AT_SYNTAX_TYPE_STRING,
+        .last = 0,
+        .attribute = AT_SYNTAX_ATTR_MAX_LENGTH,
+        .offset = offsetof(e528h_led_args_t, a1),
+        .entry.string.max_length = DAP_ARG_MAX_SIZE,
+    },
+    {
+        .type = AT_SYNTAX_TYPE_STRING,
+        .last = 0,
+        .attribute = AT_SYNTAX_ATTR_MAX_LENGTH | AT_SYNTAX_ATTR_OPTIONAL,
+        .offset = offsetof(e528h_led_args_t, a2),
+        .entry.string.max_length = DAP_ARG_MAX_SIZE,
+    },
+    {
+        .type = AT_SYNTAX_TYPE_STRING,
+        .last = 0,
+        .attribute = AT_SYNTAX_ATTR_MAX_LENGTH | AT_SYNTAX_ATTR_OPTIONAL,
+        .offset = offsetof(e528h_led_args_t, a3),
+        .entry.string.max_length = DAP_ARG_MAX_SIZE,
+    },
+    {
+        .type = AT_SYNTAX_TYPE_STRING,
+        .last = 0,
+        .attribute = AT_SYNTAX_ATTR_MAX_LENGTH | AT_SYNTAX_ATTR_OPTIONAL,
+        .offset = offsetof(e528h_led_args_t, a4),
+        .entry.string.max_length = DAP_ARG_MAX_SIZE,
+    },
+    {
+        .type = AT_SYNTAX_TYPE_STRING,
+        .last = 1,
+        .attribute = AT_SYNTAX_ATTR_MAX_LENGTH | AT_SYNTAX_ATTR_OPTIONAL,
+        .offset = offsetof(e528h_led_args_t, a5),
+        .entry.string.max_length = DAP_ARG_MAX_SIZE,
+    },
+};
+
 static const at_cmd_entry_t g_dap_commands[] = {
 #ifdef E528H_RF_LAB
     {
@@ -805,6 +1074,18 @@ static const at_cmd_entry_t g_dap_commands[] = {
         .set = id_set_command,
     },
     {
+        .name = "E5LED",
+        .cmd_id = DAP_LED_AT_COMMAND_ID,
+        .syntax = g_led_syntax,
+        .set = led_set_command,
+        .read = led_read_command,
+    },
+    {
+        .name = "E5OTA",
+        .cmd_id = DAP_OTA_AT_COMMAND_ID,
+        .read = ota_read_command,
+    },
+    {
         .name = "E5VER",
         .cmd_id = DAP_VER_AT_COMMAND_ID,
         .read = ver_read_command,
@@ -814,7 +1095,7 @@ static const at_cmd_entry_t g_dap_commands[] = {
 void e528h_dap_at_start(void)
 {
     if (uapi_at_cmd_table_register(g_dap_commands, sizeof(g_dap_commands) / sizeof(g_dap_commands[0]),
-                                  sizeof(e528h_wifi_args_t)) == 0) {
+                                  sizeof(e528h_led_args_t)) == 0) {
         osal_printk("E528H Near-DAP ready: 4-mode symmetric SLE, BOOT=IO03, pkt=%u\r\n", (unsigned)DAP_PACKET_SIZE);
     }
 }

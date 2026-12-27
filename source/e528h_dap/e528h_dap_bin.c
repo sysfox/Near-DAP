@@ -530,6 +530,7 @@ static bool retire_bin_session(void)
     g_wired_retiring = true;
     osal_mutex_unlock(&g_bin_state_mutex);
     e528h_dap_abort_transfer(session);
+    e528h_dap_ota_on_disconnect(session);
     wait_wired_commands();
     if (!e528h_dap_stream_force_stop(session)) {
         return false;
@@ -1219,6 +1220,48 @@ static bin_dispatch_action_t dispatch_bin_frame(uint8_t type, uint16_t seq, uint
             return BIN_ACTION_CONTINUE;
         }
 #endif
+        case E528H_BIN_CMD_LED_CTRL: {
+            uint8_t c_status = E528H_BIN_STATUS_OK;
+            uint16_t c_len = 0U;
+            if (lookup_reply_cache(type, seq, &c_status, &c_len, g_cached_rsp_copy)) {
+                e528h_uart0_send_frame(type, c_status, seq, c_len > 0U ? g_cached_rsp_copy : NULL, c_len);
+                return BIN_ACTION_CONTINUE;
+            }
+            if (!accept_ctrl_seq(type, seq)) {
+                return BIN_ACTION_CONTINUE;
+            }
+            uint16_t rsp_len = e528h_dap_led_handle_ctrl(payload, len, g_wired_rsp);
+            uint8_t rsp_status = (rsp_len >= 2U && g_wired_rsp[1] == E528H_LED_CTRL_OK)
+                                     ? E528H_BIN_STATUS_OK
+                                     : E528H_BIN_STATUS_PARAM_ERR;
+            store_reply_cache(type, seq, rsp_status, g_wired_rsp, rsp_len);
+            e528h_uart0_send_frame(type, rsp_status, seq, rsp_len > 0U ? g_wired_rsp : NULL, rsp_len);
+            return BIN_ACTION_CONTINUE;
+        }
+        case E528H_BIN_CMD_OTA: {
+            uint8_t c_status = E528H_BIN_STATUS_OK;
+            uint16_t c_len = 0U;
+            if (lookup_reply_cache(type, seq, &c_status, &c_len, g_cached_rsp_copy)) {
+                e528h_uart0_send_frame(type, c_status, seq, c_len > 0U ? g_cached_rsp_copy : NULL, c_len);
+                return BIN_ACTION_CONTINUE;
+            }
+            if (!accept_ctrl_seq(type, seq)) {
+                return BIN_ACTION_CONTINUE;
+            }
+            uint16_t rsp_len = e528h_dap_ota_handle(payload, len, g_wired_rsp, wired_session);
+            if (rsp_len == 0U) {
+                e528h_uart0_send_frame(type, E528H_BIN_STATUS_PARAM_ERR, seq, NULL, 0U);
+                return BIN_ACTION_CONTINUE;
+            }
+            store_reply_cache(type, seq, E528H_BIN_STATUS_OK, g_wired_rsp, rsp_len);
+            e528h_uart0_send_frame(type, E528H_BIN_STATUS_OK, seq, g_wired_rsp, rsp_len);
+            if (e528h_dap_ota_take_reboot_request()) {
+                (void)retire_bin_session();
+                e528h_dap_sle_set_async_mode(false);
+                return BIN_ACTION_REBOOT;
+            }
+            return BIN_ACTION_CONTINUE;
+        }
         case E528H_BIN_CMD_IDENTIFY: {
             uint8_t c_status = E528H_BIN_STATUS_OK;
             uint16_t c_len = 0U;

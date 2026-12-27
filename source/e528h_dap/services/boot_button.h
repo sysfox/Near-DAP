@@ -11,13 +11,19 @@
 #include <stdint.h>
 
 /* Onboard S2 (BOOT) on GPIO_03 (active HIGH, external 100k pulldown).
+ * Single click: peek RSSI (when linked) or quick identify pulse.
+ * Double click: cycle board mode (IDLE -> WIRED -> SLE -> WIFI if saved).
  * Hold for 1.5 s after startup release to enter persistent IDLE mode. */
 #define E528H_BOOT_BTN_DEBOUNCE_US 50000ULL
+#define E528H_BOOT_BTN_SHORT_MAX_US 600000ULL
+#define E528H_BOOT_BTN_DOUBLE_GAP_US 350000ULL
 #define E528H_BOOT_BTN_LONG_PRESS_US 1500000ULL
 
 typedef enum {
     E528H_BOOT_BTN_EVT_NONE = 0,
     E528H_BOOT_BTN_EVT_LONG_PRESS = 1,
+    E528H_BOOT_BTN_EVT_SHORT_CLICK = 2,
+    E528H_BOOT_BTN_EVT_DOUBLE_CLICK = 3,
 } e528h_boot_btn_event_t;
 
 typedef struct {
@@ -25,8 +31,10 @@ typedef struct {
     bool debounced_pressed;
     bool raw_last;
     bool long_fired;
+    uint8_t pending_clicks;
     uint64_t raw_since_us;
     uint64_t pressed_since_us;
+    uint64_t last_release_us;
 } e528h_boot_btn_t;
 
 void e528h_boot_btn_init(e528h_boot_btn_t *btn, bool initial_pressed, uint64_t now_us);

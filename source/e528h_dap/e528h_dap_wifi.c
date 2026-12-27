@@ -38,6 +38,10 @@
 #define WIFI_DAP_STREAM_DATA 5U
 #define WIFI_DAP_STATUS_REQ 6U
 #define WIFI_DAP_STATUS_RSP 7U
+#define WIFI_DAP_OTA_REQ 8U
+#define WIFI_DAP_OTA_RSP 9U
+#define WIFI_DAP_LED_REQ 10U
+#define WIFI_DAP_LED_RSP 11U
 #define WIFI_DAP_POLL_MS 100U
 #define WIFI_DAP_ASSOC_POLLS 100U
 #define WIFI_DAP_DHCP_POLLS 150U
@@ -590,7 +594,10 @@ static int wifi_command_worker(void *arg)
                                             g_wifi_cmd_req.length, DAP_PACKET_SIZE)) {
                 bool control = g_wifi_cmd_req.type == WIFI_DAP_STREAM_CTRL_REQ;
                 bool status_req = g_wifi_cmd_req.type == WIFI_DAP_STATUS_REQ;
-                if (tx_len > 0U && (control || status_req || sizeof(g_wifi_tx_buf) - tx_len < WIFI_DAP_FRAME_SIZE)) {
+                bool ota_req = g_wifi_cmd_req.type == WIFI_DAP_OTA_REQ;
+                bool led_req = g_wifi_cmd_req.type == WIFI_DAP_LED_REQ;
+                bool immediate = control || status_req || ota_req || led_req;
+                if (tx_len > 0U && (immediate || sizeof(g_wifi_tx_buf) - tx_len < WIFI_DAP_FRAME_SIZE)) {
                     (void)send_frame_locked(fd, session.generation, g_wifi_tx_buf, tx_len);
                     tx_len = 0U;
                     if (g_wifi_session.closing) {
@@ -602,9 +609,17 @@ static int wifi_command_worker(void *arg)
                 uint8_t *rsp = frame + WIFI_DAP_HEADER_SIZE;
                 uint16_t len;
                 uint8_t rsp_type = WIFI_DAP_RESPONSE;
+                bool reboot_after_send = false;
                 if (status_req) {
                     len = e528h_dap_build_live_status(rsp);
                     rsp_type = WIFI_DAP_STATUS_RSP;
+                } else if (ota_req) {
+                    len = e528h_dap_ota_handle(g_wifi_cmd_req.packet, g_wifi_cmd_req.length, rsp, session);
+                    rsp_type = WIFI_DAP_OTA_RSP;
+                    reboot_after_send = e528h_dap_ota_take_reboot_request();
+                } else if (led_req) {
+                    len = e528h_dap_led_handle_ctrl(g_wifi_cmd_req.packet, g_wifi_cmd_req.length, rsp);
+                    rsp_type = WIFI_DAP_LED_RSP;
                 } else if (control) {
                     len = e528h_dap_stream_handle_ctrl(g_wifi_cmd_req.packet, g_wifi_cmd_req.length, rsp, session);
                     rsp_type = WIFI_DAP_STREAM_CTRL_RSP;
@@ -619,10 +634,14 @@ static int wifi_command_worker(void *arg)
                 if (len != 0U) {
                     put_frame_header(frame, len, rsp_type, 0U);
                     tx_len += WIFI_DAP_HEADER_SIZE + len;
-                    if (control || status_req || tx_len >= WIFI_DAP_TX_FLUSH_THRESHOLD) {
+                    if (immediate || tx_len >= WIFI_DAP_TX_FLUSH_THRESHOLD) {
                         (void)send_frame_locked(fd, session.generation, g_wifi_tx_buf, tx_len);
                         tx_len = 0U;
                     }
+                }
+                if (reboot_after_send) {
+                    osal_msleep(80U);
+                    e528h_dap_reboot_now();
                 }
             }
             size = sizeof(g_wifi_cmd_req);
@@ -962,6 +981,7 @@ static int serve_client(int fd, int listener, int udp_fd, int mdns_fd, const wif
                                   OSAL_WAIT_FOREVER);
     (void)osal_sem_down(&g_wifi_requests_drained);
     (void)e528h_dap_stream_force_stop(session);
+    e528h_dap_ota_on_disconnect(session);
     e528h_dap_release_session(session);
     return handover_fd;
 }
