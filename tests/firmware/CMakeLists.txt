@@ -95,6 +95,11 @@ near_dap_add_fw_test(test_led_state
     "${NEAR_DAP_FW_DIR}/services/led_state.c"
 )
 
+near_dap_add_fw_test(test_ota
+    "${CMAKE_CURRENT_LIST_DIR}/test_ota.c"
+    "${NEAR_DAP_FW_DIR}/services/ota.c"
+)
+
 near_dap_add_fw_test(test_uart_rx
     "${CMAKE_CURRENT_LIST_DIR}/test_uart_rx.c"
     "${NEAR_DAP_FW_DIR}/transport/uart0_state.c"

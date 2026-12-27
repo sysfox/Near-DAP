@@ -173,6 +173,17 @@ static void test_framing_and_worker_validation(void)
     TEST_CHECK(e528h_wifi_parse_req_header(status_hdr, 1024U, NULL, NULL) == E528H_WIFI_HDR_BAD_LEN);
     TEST_CHECK(e528h_wifi_validate_cmd_msg(4U, 4U, E528H_WIFI_TCP_TYPE_STATUS_REQ, 0U, 1024U));
     TEST_CHECK(!e528h_wifi_validate_cmd_msg(5U, 4U, E528H_WIFI_TCP_TYPE_STATUS_REQ, 1U, 1024U));
+
+    /* V4 OTA_REQ (type=8) and LED_REQ (type=10) framing checks. */
+    uint8_t ota_hdr[8] = {'D', 'A', 'P', 0U, 0x0A, 0x00, E528H_WIFI_TCP_TYPE_OTA_REQ, 0U};
+    TEST_CHECK(e528h_wifi_parse_req_header(ota_hdr, 1024U, &type, &len) == E528H_WIFI_HDR_OK);
+    TEST_CHECK(type == E528H_WIFI_TCP_TYPE_OTA_REQ && len == 10U);
+    TEST_CHECK(e528h_wifi_validate_cmd_msg(14U, 4U, E528H_WIFI_TCP_TYPE_OTA_REQ, 10U, 1024U));
+
+    uint8_t led_hdr[8] = {'D', 'A', 'P', 0U, 0x08, 0x00, E528H_WIFI_TCP_TYPE_LED_REQ, 0U};
+    TEST_CHECK(e528h_wifi_parse_req_header(led_hdr, 1024U, &type, &len) == E528H_WIFI_HDR_OK);
+    TEST_CHECK(type == E528H_WIFI_TCP_TYPE_LED_REQ && len == 8U);
+    TEST_CHECK(e528h_wifi_validate_cmd_msg(12U, 4U, E528H_WIFI_TCP_TYPE_LED_REQ, 8U, 1024U));
 }
 
 static void test_nv_clear_failure_preserves_saved_flag(void)
