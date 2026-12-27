@@ -16,6 +16,9 @@ This document summarizes the control and transport protocols implemented by the 
 | `AT+E5SCAN?` | List nearby Near-DAP SLE peers seen during recent scanning, sorted by priority (`pinned-to-us > unpinned > pinned-to-other`) then RSSI (`+E5SCAN:<MAC>,<RSSI>,<ANY\|PINNED_MAC>,<AGE_MS>` or `+E5SCAN:NONE`). |
 | `AT+E5SCAN[=<MS>]` | Run an active multi-peer SLE discovery scan without auto-connecting (`200..3000 ms`, default `1200 ms`, `1` = default), then restore the previous board mode and print sorted `+E5SCAN:` entries. Returns `ERROR` while an SLE stream or SWD session is active. |
 | `AT+E5ID[=<MS>]` | Flash the onboard WS2812 LED fast-pulsing white to locate the physical board (`0..10000 ms`, default `3000 ms`; `0` cancels). |
+| `AT+E5LED?` | Query WS2812 RGB config: `+E5LED:<PROFILE>,<BRIGHTNESS>,<RRGGBB>,<EFFECT>`. |
+| `AT+E5LED=<PROFILE\|CMD>[,...]` | Configure WS2812 RGB LED: `AUTO\|RSSI[,<0..100>[,SAVE]]`, `STEALTH\|OFF[,SAVE]`, `CUSTOM,<RRGGBB>[,<SOLID\|BREATH\|RAINBOW>[,<0..100>[,SAVE]]]`, `PEEK[,<MS>]`, `PROG,<0..100\|OFF>`, or `RESET[,SAVE]`. Settings persist in NV Key `0x5282` when `SAVE` is supplied. |
+| `AT+E5OTA?` | Query OTA state: `+E5OTA:<IDLE\|RECEIVING\|COMMITTED>,<MAX_STORAGE>,<RECEIVED>,<TOTAL>`. |
 | `AT+E5VER?` | Query firmware version, capabilities, link RSSI, Wi-Fi summary, and build commit: `+E5VER:<FW_VER>,<PROTO_VER>,<PKT_SIZE>,<MAX_STREAM_VARS>,<SWD_OWNER>,<SLE_RSSI>,<FEATURES_HEX>,<WIFI_STATE>,<WIFI_RSSI>,<GIT_SHA>`. |
 | `AT+E5BIN[=<BAUD>]` | Upgrade UART0 to echo-free binary framing (`115200`, `460800`, `921600`, `1500000`, `2000000`; default `2000000` if omitted; accepts at most one argument and rejects extra comma-separated parameters) |
 | `AT+E5BIN?` | Query UART mode, baud rate, and max DAP packet size: `+E5BIN:<AT\|BIN>,<BAUD>,<PKT_SIZE>` |
@@ -65,6 +68,8 @@ After replying `+E5BIN:OK,<BAUD>,1024` and `OK`, UART0 switches to the requested
   - `0x0F` `IDENTIFY` — `[]` (default `3000 ms`) or `[duration_ms(u16le)]` (`0..10000 ms`; `0` cancels) flashes the WS2812 LED fast white to locate the board.
   - `0x10` `REBOOT` — accepts an empty or 1-byte payload (`len <= 1`; rejects `len > 1` with `PARAM_ERR`), retires the binary session, replies `OK`, drains UART TX, and performs a clean chip reboot.
   - `0x12` `SET_MODE` takes exactly one byte (`0=IDLE`, `1=WIRED`, `2=SLE`, `3=WIFI`, `4=UNPAIR`). Modes 0 through 3 persist in NV key `0x5280`. The reply contains the 58-byte v4 status. An active SWD owner, stream or pending DMA switch returns `BUSY` before configuration changes. Retry with the same sequence after the owner releases the probe.
+  - `0x13` `LED_CTRL` — shared WS2812 RGB control (`0x00 GET`, `0x01 SET [profile, brightness, r, g, b, effect, persist]`, `0x02 PEEK [duration_ms(u16le)]`, `0x03 PROGRESS [active(0/1/2=success), pct]`, `0x04 RESET [persist]`). Replies 8 bytes `[subcmd, status, profile, brightness, r, g, b, effect]`.
+  - `0x14` `OTA` — chunked firmware upgrade state machine (`0x01 INFO`, `0x02 BEGIN [size(u32le), crc32(u32le), flags]`, `0x03 CHUNK [offset(u32le), data(1..960B)]`, `0x04 COMMIT [reboot(0/1)]`, `0x05 ABORT`). Checks SWD/stream busy state and verifies IEEE 802.3 CRC-32 before committing to WS63 UPG storage.
 - **Response status** is `0x00` OK, `0x01` SLE link unavailable, `0x02` parameter error or failed management action, `0x03` CRC/ordering NACK, `0x04` unknown command, or `0x05` busy.
 - **UART Self-Recovery**: If UART0 is in high-speed binary mode (`>115200` baud) and receives `4+` UART framing/break errors after at least `250 ms` without valid binary frames (for example, when a tool opens the port at 115200 AT after a crashed bridge), or receives ASCII `AT+E5` / `AT+RST` while quiet (`>=250 ms` since the last valid binary frame), firmware cleanly retires the binary session and falls back to `115200` AT mode automatically.
 - **Ordering and reliability** use Go-Back-N sequence tracking (`1..65535`), an 8-slot reply cache scoped to each session, and resynchronization after a 50 ms truncated-frame timeout. Hosts start a new session before submitting requests. `EXIT_BIN` and `REBOOT` reject stale or zero sequence numbers with an ordering NACK. Idle forward resynchronization is allowed. A `BUSY` response permits retrying the same sequence. A host attaching to version 1 firmware cycles through AT mode to clear its previous binary cache.
@@ -177,6 +182,10 @@ Matches the OpenOCD CMSIS-DAP TCP backend protocol over port `4441`, extended wi
   - `5` = Unsolicited Autonomous Stream Data Batch (`Len <= 1452`, byte 7 = `frame_seq & 0xFF`, `1452 + 8 = 1460 B` full TCP MSS)
   - `6` = Structured Status Request (`Len = 0`, `Reserved = 0`)
   - `7` = Structured Status Response (`Len = 58`, identical 58-byte v4 status payload as UART `BIN_CMD_PING`)
+  - `8` = OTA Control Request (`Len = 1..1024`, identical payload to `BIN_CMD_OTA`)
+  - `9` = OTA Control Response (`Len = 4..26`)
+  - `10` = RGB LED Control Request (`Len = 1..1024`, identical payload to `BIN_CMD_LED_CTRL`)
+  - `11` = RGB LED Control Response (`Len = 8`)
 - **OpenOCD compatibility**: Standard OpenOCD clients only send `Type=1` and never receive `Type=5` frames. Wi-Fi firmware and unnegotiated host TCP connections report `DAP_Info(PacketCount) = 1`. An explicit `max_packet_count` on the Python bridge selects a fixed cap and disables negotiation.
 - **Optional SLE pipeline**: At the first PacketSize query on each eligible TCP connection the bridge checks live status with one PING. Missing or failed status keeps the connection at one request. A ready, pipelined 2 Mbps SLE host with 4M PHY, active RX DMA, 1024-byte packets, a `1.50 ms` (`0x0C`) interval, and `sle_rssi >= -75 dBm` (or unknown `0`; test-only `bypass_rssi_gate` isolates the RSSI gate while preserving all other checks) can append `44 41 50 50 01` to the `00 02 00 04` PacketSize reply. This padding is outside the DAP_Info byte count, inside the TCP length. Both Python and EmberProbe bridges record per-connection negotiation telemetry (offered limit, DAPP v1 ack, final `PacketCount`, and peak in-flight requests).
 - A new PacketSize query replaces the pending offer. Other commands can intervene. The next PacketCount query consumes it, whether or not the client appends the matching tag to `00 FE`. The bridge strips the echo before forwarding. A match enables up to three requests on this connection, subject to backend and device limits. Old OpenOCD ignores padding and receives one. Use a fixed cap of one for clients requiring exact-length replies. Never replay writes after a transport failure.
@@ -189,9 +198,19 @@ Matches the OpenOCD CMSIS-DAP TCP backend protocol over port `4441`, extended wi
   - Tight TCP keepalive (`3 s` idle, `1 s` interval, `3` probes) and `2.5 s` stale-client handover: if another client opens a replacement connection after the previous idle non-streaming client stops sending for `>= 2.5 s`, the probe retires the stale socket and hands off cleanly. Active sessions reject concurrent connections.
   - **LAN Discovery (UDP `4441` + mDNS `224.0.0.251:5353`)**: When `READY`, the probe sets its DHCP hostname to `neardap-<mac6>`, sends staggered unsolicited `NEARDAP!1,...` UDP broadcasts (global + directed subnet) and mDNS `_neardap._tcp.local` announcements, replies to UDP `4441` `NEARDAP?` probes, and answers RFC 6762 mDNS queries for `_neardap._tcp.local` / `neardap-<mac6>.local` (both unicast for non-5353 queriers and multicast). Direct TCP `STATUS_REQ` (`Type=6`) on port `4441` also works across routed subnets.
 
-## 5. WS2812 RGB Status LED (GPIO 05)
+## 5. WS2812 RGB Status LED (GPIO 05) & BOOT Button Gestures (GPIO 03)
 
-Steady states (`IDLE`, `WIRED`, `SLE READY`, `WIFI READY`, `ERROR`) snap immediately with a single 24-bit pixel write and perform **zero** 30 µs IRQ-off writes while steady:
+Steady states (`IDLE`, `WIRED`, `SLE READY`, `WIFI READY`, `ERROR`, `RSSI`, `STEALTH`) snap immediately with a single 24-bit pixel write and perform **zero** 30 µs IRQ-off writes while steady. Animated custom effects (`BREATH`, `RAINBOW`) and OTA pulsing automatically downgrade to solid while autonomous streaming is active.
+
+- **RGB Profiles** (`AT+E5LED` / `BIN_CMD_LED_CTRL 0x13` / TCP `Type 10`, persisted in NV `0x5282`):
+  - `AUTO`: default mode/activity indication (below).
+  - `RSSI`: live wireless signal quality with 2 dB hysteresis (Green `>= -60 dBm`, Cyan `-61..-74 dBm`, Amber `-75..-84 dBm`, Magenta-Red `<= -85 dBm`).
+  - `STEALTH`: LED off during normal operation (Error red & Identify white remain visible).
+  - `CUSTOM`: user-selected RGB hex color, `0..100%` brightness, and `SOLID` / `BREATH` / `RAINBOW` effect.
+- **BOOT Button (`GPIO_03`) Gestures**:
+  - **Single click**: temporary 3 s RSSI color peek when wireless-linked, or quick 0.8 s white identify pulse.
+  - **Double click**: cycle board mode (`IDLE -> WIRED -> SLE -> WIFI` if saved, otherwise `IDLE`).
+  - **Long press (1.5 s)**: forced recovery to persistent `IDLE` mode.
 
 | Priority | Mode / State | Color & Pattern |
 | ---: | --- | --- |

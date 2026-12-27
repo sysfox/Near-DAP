@@ -224,6 +224,25 @@ flowchart LR
 | **琥珀色呼吸** | Wi-Fi 正在联网、获取 IP 或断线重连 |
 | **红色常亮** | 发生错误或告警（Wi-Fi 认证失败、SWD 通信出错或串口异常回退；SWD 恢复成功后自动清除） |
 | **白色快闪** | 正在响应闪灯定位（用于快速分辨手头多块开发板；高速采样期间自动降级为白灯常亮） |
+| **蓝→青→紫→翠绿渐变** | OTA / 无线升级进行中（完成后闪烁翠绿 3 次） |
+| **信号质量色温** | `RSSI` 模式或单击 `BOOT` 键快显（绿 `≥-60 dBm` / 青 `-61..-74` / 琥珀 `-75..-84` / 玫红 `≤-85`） |
+
+### 快捷按键（`BOOT` / `IO03`）与命令行工具（`near-dap-ctl`）
+
+- **单击 `BOOT`**：已连接星闪 / Wi-Fi 时临时显示 3 秒信号质量色温，否则快闪白灯 0.8 秒定位。
+- **双击 `BOOT`**：循环切换板卡模式（`IDLE → WIRED → SLE → WIFI（已配网时）`）。
+- **长按 `BOOT`（1.5 秒）**：强制停流并恢复到 `IDLE` 模式。
+- **RGB 灯效、局域网扫描与 Wi-Fi 无线 OTA**（零第三方依赖）：
+  ```powershell
+  python .\tools\near_dap_ctl.py discover
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> status
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> led custom --color "#00FF88" --effect RAINBOW --brightness 60 --save
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> led rssi --save      # 信号色温模式
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> led stealth --save   # 夜间静音熄灯（保留故障红灯）
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> ota <固件包路径>      # 需固件启用 WS63 UPG 存储
+  python .\tools\near_dap_ctl.py --wifi-host <探针IP> watch                # 实时 RSSI 监控面板
+  ```
+- **网页端 RGB 调色台与 Wi-Fi 无线 OTA**：运行 `python .\tools\serve_web_flasher.py` 打开本机网页控制台，即可直接调节自定义 RGB / 亮度 / 彩虹灯效、扫描局域网探针并发起无线 OTA。
 
 ---
 
