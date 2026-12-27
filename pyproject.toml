@@ -33,6 +33,7 @@ dependencies = []
 
 [project.scripts]
 near-dap = "near_dap.cli:main"
+near-dap-ctl = "near_dap.ctl:main"
 near-dap-suite = "near_dap.suite_benchmark:main"
 
 [tool.setuptools.packages.find]
