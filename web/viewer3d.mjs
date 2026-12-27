@@ -462,9 +462,10 @@ export class Board3DViewer {
         return this.loading;
     }
 
-    setLed(mode, rhythm) {
+    setLed(mode, rhythm, custom = null) {
         this.ledMode = mode || "off";
         this.ledRhythm = rhythm || "solid";
+        this.ledCustom = custom || null;
     }
 
     setDragging(isDragging) {
@@ -522,13 +523,38 @@ export class Board3DViewer {
 
     computeLedLevel(nowMs) {
         if (this.ledMode === "off") return 0;
-        if (this.ledRhythm === "solid") {
-            return this.ledMode === "ready" ? 0.56 : 0.92;
+        const bright = typeof this.ledCustom?.brightness === "number"
+            ? Math.max(0, Math.min(1, this.ledCustom.brightness))
+            : 1;
+        if (bright <= 0) return 0;
+        const effect = this.ledCustom?.effect || (this.ledRhythm === "wait" ? "breath" : "solid");
+        if (effect === "solid" || effect === "rainbow") {
+            return (this.ledMode === "ready" ? 0.56 : 0.92) * bright;
         }
         const period = 1500;
         const phase = (nowMs % period) / period;
         const wave = Math.pow(0.5 - 0.5 * Math.cos(phase * Math.PI * 2), 1.6);
-        return 0.04 + 0.86 * wave;
+        return (0.04 + 0.86 * wave) * bright;
+    }
+
+    computeLedColor(nowMs) {
+        if (this.ledMode === "custom" && this.ledCustom?.effect === "rainbow") {
+            const h = ((nowMs / 6000) * 6) % 6;
+            const i = Math.floor(h);
+            const f = h - i;
+            switch (i) {
+                case 0: return [1, f, 0];
+                case 1: return [1 - f, 1, 0];
+                case 2: return [0, 1, f];
+                case 3: return [0, 1 - f, 1];
+                case 4: return [f, 0, 1];
+                default: return [1, 0, 1 - f];
+            }
+        }
+        if (this.ledMode === "custom" && Array.isArray(this.ledCustom?.rgb)) {
+            return this.ledCustom.rgb;
+        }
+        return LED_RGB[this.ledMode] ?? LED_RGB.off;
     }
 
     renderFrame = (nowMs) => {
@@ -582,7 +608,7 @@ export class Board3DViewer {
         gl.uniform2f(this.u.pcbSize, this.manifest.pcb.w, this.manifest.pcb.h);
         gl.uniform2f(this.u.pcbCenter, this.manifest.pcb.cx, this.manifest.pcb.cy);
         gl.uniform3fv(this.u.ledPos, this.manifest.led);
-        gl.uniform3fv(this.u.ledColor, LED_RGB[this.ledMode] ?? LED_RGB.off);
+        gl.uniform3fv(this.u.ledColor, this.computeLedColor(nowMs));
         gl.uniform1f(this.u.ledLevel, this.computeLedLevel(nowMs));
 
         gl.activeTexture(gl.TEXTURE0);

@@ -227,6 +227,36 @@
                             <button type="button" class="rhythm-btn" data-led-rhythm="wait" aria-pressed="false">连接呼吸</button>
                         </div>
                     </div>
+                    <div class="led-studio" aria-label="WS2812B 自定义灯效与亮度">
+                        <div class="led-studio-row">
+                            <div class="led-profile-group" role="group" aria-label="灯效模式">
+                                <button type="button" class="mini-pill" data-led-profile="AUTO" aria-pressed="true">自动</button>
+                                <button type="button" class="mini-pill" data-led-profile="RSSI" aria-pressed="false">信号色温</button>
+                                <button type="button" class="mini-pill" data-led-profile="STEALTH" aria-pressed="false">静音熄灯</button>
+                                <button type="button" class="mini-pill" data-led-profile="CUSTOM" aria-pressed="false">自定义</button>
+                            </div>
+                            <label class="led-color-wrap" title="自定义 RGB 颜色">
+                                <input type="color" id="led-color-picker" value="#00ff88" aria-label="RGB 颜色选择">
+                            </label>
+                            <div class="led-effect-group" role="group" aria-label="自定义灯效">
+                                <button type="button" class="mini-pill" data-led-effect="SOLID" aria-pressed="true">常亮</button>
+                                <button type="button" class="mini-pill" data-led-effect="BREATH" aria-pressed="false">呼吸</button>
+                                <button type="button" class="mini-pill" data-led-effect="RAINBOW" aria-pressed="false">彩虹</button>
+                            </div>
+                        </div>
+                        <div class="led-studio-row">
+                            <label class="led-bright-wrap">
+                                <span>亮度</span>
+                                <input type="range" id="led-brightness" min="0" max="100" value="100" aria-label="RGB 亮度">
+                                <code id="led-brightness-val">100%</code>
+                            </label>
+                            <label class="led-save-wrap" title="写入板卡 NV 0x5282，断电保留">
+                                <input type="checkbox" id="led-save-nv" checked>
+                                <span>保存</span>
+                            </label>
+                            <button type="button" class="led-apply-btn" id="led-apply-btn">应用到板卡</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
@@ -375,6 +405,18 @@
                         <span>本机串口</span>
                         <select id="local-port"></select>
                     </label>
+
+                    <div class="wifi-ota-panel" id="wifi-ota-panel" hidden>
+                        <div class="wifi-ota-row">
+                            <input type="text" id="wifi-ota-host" class="wifi-ota-input" placeholder="探针 IPv4（如 192.168.1.50）" aria-label="Wi-Fi 探针 IPv4">
+                            <button type="button" class="ghost-action" id="wifi-discover-btn">扫描局域网</button>
+                        </div>
+                        <div class="wifi-ota-row">
+                            <button type="button" class="source-action" id="wifi-ota-btn" disabled>Wi-Fi 无线 OTA</button>
+                            <button type="button" class="ghost-action" id="wifi-peek-btn">信号测灯</button>
+                        </div>
+                        <p id="wifi-ota-status" class="wifi-ota-status" hidden></p>
+                    </div>
 
                     <!-- 5-stage live protocol pipeline -->
                     <ol class="pipeline" id="pipeline" aria-label="烧录流程阶段">

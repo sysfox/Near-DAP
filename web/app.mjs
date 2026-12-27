@@ -74,6 +74,19 @@ const resetOrbitBtn = document.getElementById("reset-orbit-btn");
 const ledModeButtons = Array.from(document.querySelectorAll(".led-pill"));
 const ledRhythmButtons = Array.from(document.querySelectorAll(".rhythm-btn"));
 const ledStatusCaption = document.getElementById("led-status-caption");
+const ledProfileButtons = Array.from(document.querySelectorAll("[data-led-profile]"));
+const ledEffectButtons = Array.from(document.querySelectorAll("[data-led-effect]"));
+const ledColorPicker = document.getElementById("led-color-picker");
+const ledBrightness = document.getElementById("led-brightness");
+const ledBrightnessVal = document.getElementById("led-brightness-val");
+const ledSaveNv = document.getElementById("led-save-nv");
+const ledApplyBtn = document.getElementById("led-apply-btn");
+const wifiOtaPanel = document.getElementById("wifi-ota-panel");
+const wifiOtaHost = document.getElementById("wifi-ota-host");
+const wifiDiscoverBtn = document.getElementById("wifi-discover-btn");
+const wifiOtaBtn = document.getElementById("wifi-ota-btn");
+const wifiPeekBtn = document.getElementById("wifi-peek-btn");
+const wifiOtaStatus = document.getElementById("wifi-ota-status");
 const pinChips = Array.from(document.querySelectorAll(".pin-chip"));
 const jumpPinoutBtn = document.getElementById("jump-pinout");
 const pipeSteps = Array.from(document.querySelectorAll(".pipe-step"));
@@ -122,6 +135,10 @@ let userPickedFwMode = false;
 let currentView = "hero";
 let userLedMode = "ready";
 let userLedRhythm = "solid";
+let userLedProfile = "AUTO";
+let userLedEffect = "SOLID";
+let userLedHex = "#00ff88";
+let userLedBrightness = 100;
 let hardwareLedOverride = null;
 let previewRst = false;
 let focusPin = "";
@@ -231,17 +248,42 @@ const viewer3d = new Board3DViewer(orbitCanvas, {
     },
 });
 
+function hexToRgb01(hex) {
+    const clean = hex.replace(/^#/, "");
+    return [
+        parseInt(clean.slice(0, 2), 16) / 255,
+        parseInt(clean.slice(2, 4), 16) / 255,
+        parseInt(clean.slice(4, 6), 16) / 255,
+    ];
+}
+
 function applyLedVisual() {
     const active = hardwareLedOverride ?? {mode: userLedMode, rhythm: userLedRhythm};
-    stageCanvas.dataset.led = active.mode;
-    stageCanvas.dataset.rhythm = active.rhythm;
-    viewer3d.setLed(active.mode, active.rhythm);
+    const isCustom = !hardwareLedOverride && userLedProfile === "CUSTOM";
+    const isStealth = !hardwareLedOverride && (userLedProfile === "STEALTH" || userLedBrightness === 0);
+    const visualMode = isStealth ? "off" : (isCustom ? "custom" : active.mode);
+    const customSpec = {
+        rgb: hexToRgb01(userLedHex),
+        brightness: userLedBrightness / 100,
+        effect: isCustom ? userLedEffect.toLowerCase() : (active.rhythm === "wait" ? "breath" : "solid"),
+    };
+    stageCanvas.dataset.led = isStealth ? "off" : (isCustom ? "ready" : active.mode);
+    stageCanvas.dataset.rhythm = isCustom
+        ? (userLedEffect === "SOLID" ? "solid" : "wait")
+        : active.rhythm;
+    viewer3d.setLed(visualMode, active.rhythm, customSpec);
 
     if (hardwareLedOverride) {
         ledStatusCaption.textContent = hardwareLedOverride.caption;
+    } else if (userLedProfile === "STEALTH") {
+        ledStatusCaption.textContent = "静音熄灯 · 仅保留故障红灯与定位白灯";
+    } else if (userLedProfile === "RSSI") {
+        ledStatusCaption.textContent = `信号色温 · 绿/青/琥珀/红实时映射（亮度 ${userLedBrightness}%）`;
+    } else if (userLedProfile === "CUSTOM") {
+        ledStatusCaption.textContent = `自定义 RGB ${userLedHex.toUpperCase()} · ${userLedEffect} · ${userLedBrightness}%`;
     } else {
         const modeInfo = ledDescriptions[userLedMode];
-        ledStatusCaption.textContent = `${modeInfo.name} · ${modeInfo.detail} · ${rhythmDescriptions[userLedRhythm]}`;
+        ledStatusCaption.textContent = `${modeInfo.name} · ${modeInfo.detail} · ${rhythmDescriptions[userLedRhythm]} · ${userLedBrightness}%`;
     }
 
     for (const btn of ledModeButtons) {
@@ -250,6 +292,13 @@ function applyLedVisual() {
     for (const btn of ledRhythmButtons) {
         btn.setAttribute("aria-pressed", String(btn.dataset.ledRhythm === userLedRhythm));
     }
+    for (const btn of ledProfileButtons) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.ledProfile === userLedProfile));
+    }
+    for (const btn of ledEffectButtons) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.ledEffect === userLedEffect));
+    }
+    if (ledBrightnessVal) ledBrightnessVal.textContent = `${userLedBrightness}%`;
 }
 
 function setLedOverride(override) {
@@ -333,6 +382,182 @@ for (const btn of ledRhythmButtons) {
         applyLedVisual();
     });
 }
+
+for (const btn of ledProfileButtons) {
+    btn.addEventListener("click", () => {
+        userLedProfile = btn.dataset.ledProfile;
+        if (!busy) hardwareLedOverride = null;
+        applyLedVisual();
+    });
+}
+
+for (const btn of ledEffectButtons) {
+    btn.addEventListener("click", () => {
+        userLedEffect = btn.dataset.ledEffect;
+        userLedProfile = "CUSTOM";
+        if (!busy) hardwareLedOverride = null;
+        applyLedVisual();
+    });
+}
+
+ledColorPicker?.addEventListener("input", () => {
+    userLedHex = ledColorPicker.value;
+    userLedProfile = "CUSTOM";
+    if (!busy) hardwareLedOverride = null;
+    applyLedVisual();
+});
+
+ledBrightness?.addEventListener("input", () => {
+    userLedBrightness = Number(ledBrightness.value);
+    if (!busy) hardwareLedOverride = null;
+    applyLedVisual();
+});
+
+async function wifiApiPost(path, payload, extraHeaders = {}) {
+    const headers = {"X-Near-DAP-Key": localSerial.key, ...extraHeaders};
+    let body;
+    if (payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
+        body = payload;
+    } else if (payload !== undefined) {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify(payload);
+    }
+    const resp = await fetch(`./api/wifi/${path}`, {method: "POST", headers, body});
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || `Wi-Fi 请求失败（HTTP ${resp.status}）`);
+    return json;
+}
+
+function setWifiOtaStatus(text) {
+    if (!wifiOtaStatus) return;
+    wifiOtaStatus.textContent = text;
+    wifiOtaStatus.hidden = !text;
+}
+
+function buildAtLedCommand() {
+    const saveSuffix = ledSaveNv?.checked ? ",SAVE" : "";
+    if (userLedProfile === "STEALTH") return `AT+E5LED=STEALTH${saveSuffix}`;
+    if (userLedProfile === "CUSTOM") {
+        const hex = userLedHex.replace(/^#/, "").toUpperCase();
+        return `AT+E5LED=CUSTOM,${hex},${userLedEffect},${userLedBrightness}${saveSuffix}`;
+    }
+    return `AT+E5LED=${userLedProfile},${userLedBrightness}${saveSuffix}`;
+}
+
+ledApplyBtn?.addEventListener("click", async () => {
+    if (busy) return;
+    const wifiHost = wifiOtaHost?.value.trim();
+    try {
+        if (localSerial?.wifiBridge && wifiHost) {
+            ledApplyBtn.disabled = true;
+            const res = await wifiApiPost("led", {
+                host: wifiHost,
+                action: "set",
+                profile: userLedProfile,
+                brightness: userLedBrightness,
+                color: userLedHex,
+                effect: userLedEffect,
+                save: Boolean(ledSaveNv?.checked),
+            });
+            setWifiOtaStatus(`RGB 已更新：${res.led.profile} ${res.led.brightness}% ${res.led.rgb} ${res.led.effect}`);
+            return;
+        }
+        if (browserSerial) {
+            const port = await navigator.serial.requestPort();
+            await port.open({baudRate: 115200, bufferSize: 4096, flowControl: "none"});
+            const writer = port.writable.getWriter();
+            const cmd = `${buildAtLedCommand()}\r\n`;
+            await writer.write(new TextEncoder().encode(cmd));
+            writer.releaseLock();
+            await port.close();
+            setLedOverride({mode: userLedMode, rhythm: userLedRhythm, caption: `已通过串口下发：${buildAtLedCommand()}`});
+            return;
+        }
+        showStatus("error", "无可用连接", "请通过 Chrome/Edge 连接 USB 串口，或填写 Wi-Fi 探针 IP。");
+    } catch (err) {
+        showStatus("error", "RGB 下发失败", err.message);
+    } finally {
+        if (ledApplyBtn) ledApplyBtn.disabled = false;
+    }
+});
+
+wifiDiscoverBtn?.addEventListener("click", async () => {
+    if (!localSerial?.wifiBridge) return;
+    wifiDiscoverBtn.disabled = true;
+    setWifiOtaStatus("正在广播扫描局域网 Near-DAP 探针…");
+    try {
+        const {probes} = await wifiApiPost("discover");
+        if (!probes?.length) {
+            setWifiOtaStatus("未发现局域网 Wi-Fi 探针。");
+            return;
+        }
+        wifiOtaHost.value = probes[0].ip;
+        setWifiOtaStatus(`已发现 ${probes.length} 台：${probes.map((p) => `${p.ip} (${p.rssi ?? "?"}dBm)`).join(", ")}`);
+        updateButtons();
+    } catch (err) {
+        setWifiOtaStatus(`扫描失败：${err.message}`);
+    } finally {
+        wifiDiscoverBtn.disabled = false;
+    }
+});
+
+wifiPeekBtn?.addEventListener("click", async () => {
+    const host = wifiOtaHost?.value.trim();
+    if (!localSerial?.wifiBridge || !host) {
+        setWifiOtaStatus("请先填入探针 IPv4 地址。");
+        return;
+    }
+    try {
+        await wifiApiPost("led", {host, action: "peek", ms: 3000});
+        setWifiOtaStatus(`已触发 ${host} 信号质量色温快显（3 秒）。`);
+    } catch (err) {
+        setWifiOtaStatus(`测灯失败：${err.message}`);
+    }
+});
+
+wifiOtaBtn?.addEventListener("click", async () => {
+    const host = wifiOtaHost?.value.trim();
+    if (!localSerial?.wifiBridge || !host || !selection || busy) return;
+    busy = true;
+    updateButtons();
+    progressGroup.hidden = false;
+    setProgress(0, "Wi-Fi OTA 上传中");
+    setWifiOtaStatus(`正在向 ${host} 发起无线 OTA…`);
+    try {
+        const payload = selection.firmware.app.bytes;
+        await wifiApiPost("ota/start", payload, {
+            "X-Near-DAP-Host": host,
+            "X-Near-DAP-Port": "4441",
+            "X-Near-DAP-Reboot": "1",
+        });
+        while (true) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const resp = await fetch("./api/wifi/ota/progress", {
+                headers: {"X-Near-DAP-Key": localSerial.key},
+                cache: "no-store",
+            });
+            const st = await resp.json();
+            setProgress(st.pct || 0, `Wi-Fi OTA · ${st.pct || 0}%`);
+            if (st.state === "done") {
+                setProgress(100, "Wi-Fi OTA 完成");
+                setWifiOtaStatus(`OTA 完成：${st.result?.size ?? 0} B · CRC32=${st.result?.crc32 ?? ""}`);
+                showStatus("done", "无线 OTA 完成", "设备已校验 CRC-32 并正在重启进入新固件。");
+                break;
+            }
+            if (st.state === "error") {
+                throw new Error(st.error || "无线 OTA 失败");
+            }
+        }
+    } catch (err) {
+        setWifiOtaStatus(`OTA 失败：${err.message}`);
+        showStatus("error", "无线 OTA 未完成", err.message);
+    } finally {
+        busy = false;
+        updateButtons();
+    }
+});
+
+wifiOtaHost?.addEventListener("input", updateButtons);
 
 // Pinout quick inspection chips
 for (const chip of pinChips) {
@@ -621,6 +846,9 @@ function updateButtons() {
     localButton.disabled = busy;
     localPortSelect.disabled = busy;
     flashButton.disabled = busy || !selection || !(localSerial ? localPortSelect.value : browserSerial);
+    if (wifiOtaBtn) {
+        wifiOtaBtn.disabled = busy || !selection || !localSerial?.wifiBridge || !wifiOtaHost?.value.trim();
+    }
     releaseButton.setAttribute("aria-pressed", String(releaseLoaded));
     localButton.setAttribute("aria-pressed", String(selection?.source === "local"));
     if (release && activeVariant) {
@@ -649,6 +877,7 @@ async function setupSerial() {
         if (localSerial.ports.length > 1) localPortSelect.add(new Option("请选择串口", ""));
         for (const port of localSerial.ports) localPortSelect.add(new Option(port, port));
         localPortLabel.hidden = false;
+        if (wifiOtaPanel) wifiOtaPanel.hidden = !localSerial.wifiBridge;
         flashButtonLabel.textContent = "开始烧录";
         transportPill.dataset.mode = "local";
         transportText.textContent = localSerial.ports.length === 1

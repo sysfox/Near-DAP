@@ -3,6 +3,7 @@
 """Serve the Near-DAP flasher and a same-origin Windows serial connection."""
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -19,10 +20,17 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "host"))
+from near_dap.ota import (  # noqa: E402
+    ControlError,
+    WifiControlClient,
+    discover_wifi_probes,
+    parse_rgb_hex,
+)
 from near_dap.serial_win32 import Win32SerialPort  # noqa: E402
 
 BAUD_RATES = {115200, 230400, 460800, 921600, 1500000, 2000000}
 MAX_PAYLOAD = 16384
+MAX_OTA_BYTES = 2_500_000
 IDLE_SECONDS = 20
 
 
@@ -51,6 +59,9 @@ class FlasherServer(ThreadingHTTPServer):
         self.key = secrets.token_urlsafe()
         self.lock = threading.Lock()
         self.session = None
+        self.ota_lock = threading.Lock()
+        self.ota_state = {"state": "idle", "sent": 0, "total": 0, "pct": 0, "error": "", "result": None}
+        self.ota_abort = threading.Event()
         super().__init__(("127.0.0.1", http_port), FlasherHandler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
@@ -109,10 +120,18 @@ class FlasherHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         origin = self.headers.get("Origin")
+        path = urlsplit(self.path).path
         if self.headers.get("Host") != self.server.host or origin not in (None, self.server.origin):
             self.reject(HTTPStatus.FORBIDDEN, "Invalid flasher origin.")
-        elif urlsplit(self.path).path == "/serial/config":
-            self.respond_json({"ports": self.server.ports, "key": self.server.key})
+        elif path == "/serial/config":
+            self.respond_json({"ports": self.server.ports, "key": self.server.key, "wifiBridge": True})
+        elif path == "/api/wifi/ota/progress":
+            key = self.headers.get("X-Near-DAP-Key", "").encode()
+            if not secrets.compare_digest(key, self.server.key.encode()):
+                self.reject(HTTPStatus.FORBIDDEN, "Invalid flasher key.")
+                return
+            with self.server.ota_lock:
+                self.respond_json(dict(self.server.ota_state))
         else:
             super().do_GET()
 
@@ -124,6 +143,9 @@ class FlasherHandler(SimpleHTTPRequestHandler):
             self.reject(HTTPStatus.FORBIDDEN, "Invalid flasher origin or key.")
             return
         path = urlsplit(self.path).path
+        if path.startswith("/api/wifi/"):
+            self._handle_wifi_post(path[len("/api/wifi/"):])
+            return
         if not path.startswith("/serial/"):
             self.reject(HTTPStatus.NOT_FOUND, "Unknown serial operation.")
             return
@@ -141,6 +163,109 @@ class FlasherHandler(SimpleHTTPRequestHandler):
         except ValueError as error:
             self.reject(HTTPStatus.BAD_REQUEST, str(error))
         except OSError as error:
+            self.reject(HTTPStatus.CONFLICT, str(error))
+
+    def _validate_wifi_host(self, raw_host):
+        if not isinstance(raw_host, str) or not raw_host.strip():
+            raise ValueError("Invalid Wi-Fi host IPv4 address.")
+        return str(ipaddress.IPv4Address(raw_host.strip()))
+
+    def _validate_wifi_port(self, raw_port):
+        port = 4441 if raw_port is None else int(raw_port)
+        if not (1 <= port <= 65535):
+            raise ValueError("Invalid Wi-Fi port.")
+        return port
+
+    def _handle_wifi_post(self, action):
+        server = self.server
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            limit = MAX_OTA_BYTES if action == "ota/start" else MAX_PAYLOAD
+            if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
+                raise ValueError("Invalid request length.")
+            data = self.rfile.read(size)
+            if len(data) != size:
+                raise ValueError("Incomplete request body.")
+
+            if action == "discover":
+                self.respond_json({"probes": discover_wifi_probes(timeout_s=1.2)})
+                return
+            if action == "ota/abort":
+                server.ota_abort.set()
+                self.respond_json({"ok": True})
+                return
+            if action == "ota/start":
+                host = self._validate_wifi_host(self.headers.get("X-Near-DAP-Host", ""))
+                port = self._validate_wifi_port(self.headers.get("X-Near-DAP-Port"))
+                reboot = self.headers.get("X-Near-DAP-Reboot", "1") != "0"
+                if not data:
+                    raise ValueError("Empty OTA image.")
+                with server.ota_lock:
+                    if server.ota_state["state"] == "running":
+                        raise OSError("An OTA upload is already running.")
+                    server.ota_abort.clear()
+                    server.ota_state = {"state": "running", "sent": 0, "total": len(data), "pct": 0, "error": "", "result": None}
+
+                def _worker():
+                    try:
+                        def _prog(sent, total, pct):
+                            with server.ota_lock:
+                                server.ota_state.update({"sent": sent, "total": total, "pct": pct})
+
+                        with WifiControlClient(host, port, timeout_s=8.0) as cli:
+                            result = cli.ota_upload(
+                                data,
+                                reboot=reboot,
+                                on_progress=_prog,
+                                abort_flag=server.ota_abort.is_set,
+                            )
+                        with server.ota_lock:
+                            server.ota_state.update({"state": "done", "sent": len(data), "pct": 100, "result": result})
+                    except Exception as exc:
+                        with server.ota_lock:
+                            server.ota_state.update({"state": "error", "error": str(exc)})
+
+                threading.Thread(target=_worker, name="wifi-ota", daemon=True).start()
+                self.respond_json({"ok": True, "total": len(data)})
+                return
+
+            opts = self.serial_options(data) if data else {}
+            host = self._validate_wifi_host(opts.get("host"))
+            port = self._validate_wifi_port(opts.get("port"))
+            if action == "status":
+                with WifiControlClient(host, port, timeout_s=3.0) as cli:
+                    self.respond_json({
+                        "status": cli.get_status(),
+                        "led": cli.led_get(),
+                        "ota": cli.ota_info(),
+                    })
+                return
+            if action == "led":
+                led_action = str(opts.get("action", "set")).lower()
+                with WifiControlClient(host, port, timeout_s=3.0) as cli:
+                    if led_action == "get":
+                        res = cli.led_get()
+                    elif led_action == "peek":
+                        res = cli.led_peek(int(opts.get("ms", 3000)))
+                    elif led_action == "reset":
+                        res = cli.led_reset(save=bool(opts.get("save", False)))
+                    else:
+                        rgb = parse_rgb_hex(str(opts.get("color", "#00FF88")))
+                        res = cli.led_set(
+                            str(opts.get("profile", "AUTO")),
+                            brightness=int(opts.get("brightness", 100)),
+                            rgb=rgb,
+                            effect=str(opts.get("effect", "SOLID")),
+                            save=bool(opts.get("save", False)),
+                        )
+                self.respond_json({"led": res})
+                return
+            self.reject(HTTPStatus.NOT_FOUND, "Unknown Wi-Fi operation.")
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except ValueError as error:
+            self.reject(HTTPStatus.BAD_REQUEST, str(error))
+        except (ControlError, OSError) as error:
             self.reject(HTTPStatus.CONFLICT, str(error))
 
     def serial_request(self, action, data):
